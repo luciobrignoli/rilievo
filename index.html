@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Rilievo Briane</title>
+<meta name="claude:search" content="App per rilievi fotografici in campo di Briane, da telefono. Si carica il PDF di una planimetria e si aggancia ogni foto a un punto e a una direzione, con locale, categoria e nota. Funziona senza rete e, alla fine, esporta un pacchetto ZIP con foto, planimetrie con i coni di ripresa ed elenco.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#FFFFFF">
+<meta name="format-detection" content="telephone=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Rilievo">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Elenco dei rilievi -->
+<main id="vista-elenco" class="vista" hidden>
+  <div class="corpo">
+    <header class="testata-elenco">
+      <img src="icons/logo.svg" alt="Briane" class="logo">
+      <h1>Rilievo fotografico</h1>
+    </header>
+    <div id="riga-aggiornamento" class="fascia" hidden>
+      <span>È disponibile una nuova versione.</span>
+      <button type="button" id="btn-aggiorna" class="secondario">Nuova versione: aggiorna</button>
+    </div>
+    <div id="righe-sospesi"></div>
+    <p id="riga-anteprima" class="fascia" hidden>Anteprima: qui l’app non funziona offline.</p>
+    <ul id="elenco" class="elenco" data-testid="elenco-rilievi"></ul>
+    <p id="elenco-vuoto" class="vuoto" hidden>Nessun rilievo su questo telefono. Per cominciare serve il PDF della planimetria.</p>
+    <section class="stato-app">
+      <p><span id="offline-segno" class="segno" aria-hidden="true"></span><span id="offline-stato" data-testid="offline-stato" role="status">Verifica dell’uso offline…</span></p>
+      <p id="spazio"></p>
+    </section>
+    <details class="istruzioni">
+      <summary>Installare l’app sul telefono</summary>
+      <p class="fascia">Installare PRIMA di iniziare un rilievo: su iPhone l’app installata può avere una memoria separata da Safari, e i rilievi già iniziati in Safari non vi comparirebbero.</p>
+      <h2>iPhone</h2>
+      <p>In Safari: Condividi › Aggiungi a Home.</p>
+      <h2>Android</h2>
+      <p>In Chrome: menu ⋮ › Aggiungi a schermata Home › Installa.</p>
+      <p>Aprire poi l’app dalla nuova icona, con la rete attiva, e attendere la scritta «Pronta per l’uso offline».</p>
+      <p>Le foto restano solo su questo telefono finché non si esporta il pacchetto. Cancellare i dati del browser le elimina.</p>
+    </details>
+  </div>
+  <footer class="barra">
+    <button type="button" id="btn-nuovo" class="primario largo" data-testid="nuovo-rilievo">Nuovo rilievo</button>
+  </footer>
+</main>
+
+<!-- Nuovo rilievo -->
+<main id="vista-nuovo" class="vista" hidden>
+  <header class="testata">
+    <button type="button" class="secondario" data-indietro>‹ Rilievi</button>
+    <h1>Nuovo rilievo</h1>
+  </header>
+  <form id="modulo-nuovo" class="corpo" novalidate autocomplete="off">
+    <label class="campo"><span>Commessa</span><input id="n-commessa" data-testid="campo-commessa" maxlength="200" enterkeyhint="next"></label>
+    <label class="campo"><span>Edificio (obbligatorio)</span><input id="n-edificio" data-testid="campo-edificio" maxlength="200" enterkeyhint="next" required></label>
+    <label class="campo"><span>Data</span><input id="n-data" type="date" data-testid="campo-data" required></label>
+    <label class="campo"><span>Tecnico</span><input id="n-tecnico" data-testid="campo-tecnico" maxlength="200" enterkeyhint="done"></label>
+    <div class="campo">
+      <span>Planimetrie in PDF (almeno una)</span>
+      <label class="scegli-file"><input id="n-pdf" type="file" accept="application/pdf,.pdf" multiple data-testid="input-pdf"><span>Scegli i PDF</span></label>
+      <p id="n-lettura" role="status" hidden>Lettura dei PDF in corso…</p>
+      <div id="n-tavole"></div>
+    </div>
+  </form>
+  <footer class="barra colonna">
+    <p id="n-errore" class="fascia" role="alert" hidden></p>
+    <button type="submit" form="modulo-nuovo" id="btn-crea" class="primario largo" data-testid="crea-rilievo">Crea rilievo</button>
+  </footer>
+</main>
+
+<!-- Planimetria -->
+<main id="vista-plan" class="vista" hidden>
+  <header class="testata">
+    <button type="button" id="btn-elenco" class="secondario">‹ Rilievi</button>
+    <div class="titolo-rilievo"><h1 id="p-edificio"></h1><p id="p-commessa"></p></div>
+  </header>
+  <div class="riga-tavola">
+    <select id="p-tavola" aria-label="Tavola" data-testid="selettore-tavola"></select>
+    <button type="button" id="btn-rinomina" class="secondario" data-testid="rinomina-tavola">Rinomina</button>
+  </div>
+  <p id="p-avviso" class="fascia stretta" role="status" hidden></p>
+  <div class="area-plan">
+    <div id="plan" class="plan" data-testid="plan"></div>
+    <p id="p-caricamento" class="caricamento" role="status" hidden>Apertura della tavola…</p>
+    <div class="zoom">
+      <button type="button" id="btn-piu" aria-label="Ingrandisci">+</button>
+      <button type="button" id="btn-meno" aria-label="Riduci">−</button>
+      <button type="button" id="btn-adatta" aria-label="Mostra tutta la tavola">
+        <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+      </button>
+    </div>
+  </div>
+  <footer id="barra-plan" class="barra">
+    <button type="button" id="btn-foto" class="secondario" data-testid="elenco-foto">Foto</button>
+    <button type="button" id="btn-aggiungi" class="primario" data-testid="aggiungi-foto">Aggiungi foto</button>
+    <button type="button" id="btn-esporta" class="secondario" data-testid="esporta">Esporta</button>
+  </footer>
+  <footer id="barra-posa" class="barra colonna" hidden>
+    <p id="posa-testo" class="posa-testo" role="status"></p>
+    <div class="riga-pulsanti">
+      <button type="button" id="btn-annulla-posa" class="secondario" data-testid="annulla-posa">Annulla</button>
+      <button type="button" id="btn-scatta" class="primario" data-testid="scatta">Scatta</button>
+      <button type="button" id="btn-salva-posa" class="primario" data-testid="salva-posizione" hidden>Salva posizione</button>
+    </div>
+    <button type="button" id="btn-galleria" class="secondario largo" data-testid="dalla-galleria">Dalla galleria</button>
+  </footer>
+</main>
+
+<!-- Elenco delle foto -->
+<main id="vista-foto" class="vista" hidden>
+  <header class="testata">
+    <button type="button" class="secondario" data-indietro>‹ Tavola</button>
+    <h1 id="f-titolo">Foto</h1>
+  </header>
+  <div class="corpo">
+    <label class="campo"><span>Tavola</span><select id="f-filtro" data-testid="filtro-tavola"></select></label>
+    <ul id="f-elenco" class="griglia-foto" data-testid="lista-foto"></ul>
+    <p id="f-vuoto" class="vuoto" hidden>Nessuna foto.</p>
+  </div>
+</main>
+
+<!-- Scheda della foto -->
+<main id="vista-scheda" class="vista" data-testid="scheda-foto" hidden>
+  <header class="testata"><h1 id="s-titolo"></h1><p id="s-salvata" role="status">Foto salvata</p></header>
+  <div class="corpo">
+    <div class="miniatura-scheda"><img id="s-miniatura" alt="" hidden><p id="s-senza">Preparazione dell’anteprima…</p></div>
+    <label class="campo"><span>Locale</span><input id="s-locale" data-testid="campo-locale" maxlength="200" autocomplete="off" enterkeyhint="done"></label>
+    <div id="s-suggerimenti" class="suggerimenti" aria-label="Locali già usati"></div>
+    <label class="campo"><span>Categoria</span>
+      <select id="s-categoria" data-testid="campo-categoria">
+        <option value="">Nessuna</option><option>Involucro</option><option>Serramenti</option><option>Impianti</option><option>Altro</option>
+      </select></label>
+    <label class="campo"><span>Nota</span><textarea id="s-nota" rows="3" data-testid="campo-nota" maxlength="4000"></textarea></label>
+    <div class="azioni-scheda">
+      <button type="button" id="btn-rifai" class="secondario" data-testid="rifai-foto">Rifai foto</button>
+      <button type="button" id="btn-sposta" class="secondario" data-testid="sposta-foto">Sposta o ruota</button>
+      <button type="button" id="btn-elimina-foto" class="secondario largo" data-testid="elimina-foto">Elimina foto</button>
+    </div>
+  </div>
+  <footer class="barra">
+    <button type="button" id="btn-ancora" class="secondario" data-testid="scatta-ancora">Scatta ancora da qui</button>
+    <button type="button" id="btn-chiudi-scheda" class="primario" data-testid="chiudi-scheda">Fatto</button>
+  </footer>
+</main>
+
+<!-- Esportazione -->
+<main id="vista-esporta" class="vista" hidden>
+  <header class="testata">
+    <button type="button" class="secondario" data-indietro>‹ Tavola</button>
+    <h1>Esporta</h1>
+  </header>
+  <div class="corpo">
+    <p id="e-testo" role="status"></p>
+    <progress id="e-avanzamento" max="1" value="0" aria-label="Avanzamento"></progress>
+    <p id="e-nome" class="nome-file"></p>
+    <p id="e-ripiego" class="fascia" hidden></p>
+    <p id="e-nota" hidden></p>
+    <section id="e-esito" class="esito" hidden>
+      <h2>Il pacchetto è arrivato a destinazione?</h2>
+      <p>Controllare che il file sia davvero nella cartella o nel messaggio di arrivo.</p>
+      <div class="riga-pulsanti">
+        <button type="button" id="btn-esito-no" class="secondario" data-testid="esito-no">Non ancora</button>
+        <button type="button" id="btn-esito-si" class="primario" data-testid="esito-si">Sì, è arrivato</button>
+      </div>
+    </section>
+  </div>
+  <footer class="barra">
+    <button type="button" id="btn-riprova" class="primario largo" hidden>Riprova</button>
+    <button type="button" id="btn-scarica" class="secondario" data-testid="scarica" hidden>Scarica</button>
+    <button type="button" id="btn-condividi" class="primario" data-testid="condividi" hidden>Condividi</button>
+  </footer>
+</main>
+
+<input id="input-camera" class="fuori-vista" type="file" accept="image/*" capture="environment" data-testid="input-camera" tabindex="-1" aria-hidden="true">
+<input id="input-galleria" class="fuori-vista" type="file" accept="image/*" data-testid="input-galleria" tabindex="-1" aria-hidden="true">
+
+<dialog id="dialogo" aria-labelledby="dialogo-titolo"></dialog>
+<p id="avviso-breve" class="avviso-breve" role="status" hidden></p>
+<noscript><p>Per usare l’app occorre attivare JavaScript.</p></noscript>
+<script type="module" src="app.js"></script>
+</body>
+</html>
