@@ -38,28 +38,69 @@ export function tracciatoCono(direzione) {
   return `M0 0L${t(g.a)}C${t(g.c1)} ${t(g.c2)} ${t(g.b)}Z`;
 }
 
-/**
- * Centro della targa col numero. posto: 0 = subito oltre il cono, 1 = dopo la prima targa, ecc.
- * fattore ingrandisce la sola targa (serve in stampa, per non scendere sotto un corpo leggibile).
- */
-export function puntoTarga(numero, direzione, posto = 0, fattore = 1) {
-  const [sx, sy] = polare(direzione, 1);
-  // Mezzo ingombro della targa lungo la direzione del cono.
+const CORONA = 24; // passo tra una fila di posizioni e la successiva
+const RAGGIO_VICINI = 170;
+// Posizioni provate per la targa: scarto in gradi dalla direzione del cono e distanza minima dal punto.
+const POSIZIONI = [];
+for (const fila of [0, CORONA]) {
+  for (const [scarto, da] of [[0, LUNGHEZZA + DISTACCO], [40, LUNGHEZZA], [-40, LUNGHEZZA], [80, 14], [-80, 14], [125, 10], [-125, 10], [180, 8]]) {
+    POSIZIONI.push({ scarto, da: da + fila, spostata: scarto !== 0 || fila > 0 });
+  }
+}
+
+/** Posto normale della targa: subito oltre il cono. fattore ingrandisce la sola targa (serve in stampa). */
+export function puntoTarga(numero, direzione, fattore = 1, { scarto, da } = POSIZIONI[0]) {
+  const [sx, sy] = polare(direzione + scarto, 1);
+  // Mezzo ingombro della targa nella direzione in cui si allontana dal punto.
   const mezzo = ((Math.abs(sx) * larghezzaTarga(numero) + Math.abs(sy) * ALTEZZA_TARGA) / 2) * fattore;
-  return polare(direzione, LUNGHEZZA + DISTACCO + mezzo + posto * (2 * mezzo + DISTACCO));
+  return polare(direzione + scarto, da + mezzo);
+}
+
+/** Punti campione del cono, per sapere se una targa lo copre. */
+function campioni(direzione) {
+  return [LUNGHEZZA * 0.35, LUNGHEZZA * 0.7, LUNGHEZZA].flatMap((r) =>
+    [-SEMIANGOLO * 0.9, 0, SEMIANGOLO * 0.9].map((g) => polare(direzione + g, r)));
 }
 
 /**
- * Posto della targa di ogni foto della stessa tavola: quelle scattate dallo stesso punto
- * in direzioni quasi uguali si mettono in fila, per restare tutte leggibili.
+ * Dispone le targhe delle foto di una tavola evitando, quando si può, che si coprano tra loro
+ * o che coprano punti e coni vicini.
+ * punti: [{ numero, direzione, px, py }], con px e py nella stessa unità dei coni.
+ * Restituisce Map numero -> { x, y, richiamo }: x, y dal punto di ripresa; richiamo = [x, y] da cui
+ * parte la linea che lega al suo cono una targa spostata, altrimenti null.
  */
-export function postiTarghe(foto) {
-  const posti = new Map();
-  foto.forEach((f, i) => {
-    posti.set(f.numero, foto.slice(0, i).filter((p) => {
-      const scarto = Math.abs(((p.direzione - f.direzione + 540) % 360) - 180);
-      return Math.abs(p.x - f.x) < 1e-4 && Math.abs(p.y - f.y) < 1e-4 && scarto < 30;
-    }).length);
-  });
-  return posti;
+export function disponiTarghe(punti, fattore = 1) {
+  const messe = [];
+  const esito = new Map();
+  const forme = punti.map((p) => ({ ...p, campioni: campioni(p.direzione).map(([x, y]) => [p.px + x, p.py + y]) }));
+  for (const p of forme) {
+    const vicini = forme.filter((q) => Math.hypot(q.px - p.px, q.py - p.py) < RAGGIO_VICINI * fattore);
+    const vicine = messe.filter((q) => Math.hypot(q.x - p.px, q.y - p.py) < RAGGIO_VICINI * fattore);
+    const l = larghezzaTarga(p.numero) * fattore;
+    const a = ALTEZZA_TARGA * fattore;
+    let migliore = null;
+    POSIZIONI.forEach((posizione, ordine) => {
+      const [x, y] = puntoTarga(p.numero, p.direzione, fattore, posizione);
+      const cx = p.px + x;
+      const cy = p.py + y;
+      const copre = (px, py, margine) => Math.abs(px - cx) < l / 2 + margine && Math.abs(py - cy) < a / 2 + margine;
+      let costo = ordine;
+      for (const q of vicine) {
+        const sx = (l + q.l) / 2 + 2 - Math.abs(q.x - cx);
+        const sy = (a + q.a) / 2 + 2 - Math.abs(q.y - cy);
+        if (sx > 0 && sy > 0) costo += 400 + sx * sy;
+      }
+      for (const q of vicini) {
+        if (copre(q.px, q.py, RAGGIO_PUNTO)) costo += 300;
+        for (const [qx, qy] of q.campioni) if (copre(qx, qy, 0)) costo += q === p ? 40 : 12;
+      }
+      if (!migliore || costo < migliore.costo) migliore = { costo, x, y, cx, cy, spostata: posizione.spostata };
+    });
+    messe.push({ x: migliore.cx, y: migliore.cy, l, a });
+    esito.set(p.numero, {
+      x: migliore.x, y: migliore.y,
+      richiamo: migliore.spostata ? polare(p.direzione, LUNGHEZZA * 0.7) : null,
+    });
+  }
+  return esito;
 }

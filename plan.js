@@ -1,6 +1,6 @@
 // Area della planimetria: disegno della tavola, zoom, posa e orientamento dei coni.
 import {
-  geometriaCono, tracciatoCono, postiTarghe, puntoTarga, larghezzaTarga,
+  geometriaCono, tracciatoCono, disponiTarghe, puntoTarga, larghezzaTarga,
   ALTEZZA_TARGA, CORPO_NUMERO, RAGGIO_PUNTO, LUNGHEZZA,
 } from "./cono.js";
 import { normalizzaGradi } from "./util.js";
@@ -76,6 +76,7 @@ export class Planimetria {
     this.A = v.height;
     this.adatta();
     this.eventi.caricamento(true);
+    const tela = document.createElement("canvas");
     try {
       const dpr = window.devicePixelRatio || 1;
       const densita = Math.min(
@@ -83,7 +84,6 @@ export class Planimetria {
         Math.sqrt(MASSIMO_BASE / (this.L * this.A)),
         MASSIMO_LATO / Math.max(this.L, this.A),
       );
-      const tela = document.createElement("canvas");
       tela.width = Math.max(1, Math.round(this.L * densita));
       tela.height = Math.max(1, Math.round(this.A * densita));
       this.compitoBase = pagina.render({ canvas: tela, viewport: pagina.getViewport({ scale: densita }) });
@@ -93,6 +93,7 @@ export class Planimetria {
       this.strato.prepend(tela);
       this.aggiorna();
     } catch (e) {
+      tela.width = tela.height = 0; // disegno annullato o fallito: su iOS la memoria va restituita subito
       if (turno !== this.turno || e?.name === "RenderingCancelledException") return;
       throw e;
     } finally {
@@ -123,7 +124,10 @@ export class Planimetria {
 
   programmaDettaglio() {
     clearTimeout(this.attesaDettaglio);
-    this.attesaDettaglio = setTimeout(() => this.disegnaDettaglio(), 220);
+    this.attesaDettaglio = setTimeout(() => {
+      if (this.scalaDisposta !== this.vista.s) this.disponi();
+      this.disegnaDettaglio();
+    }, 220);
   }
 
   async disegnaDettaglio() {
@@ -265,20 +269,22 @@ export class Planimetria {
 
   // ---------- coni ----------
 
-  disegnaCono(padre, numero, direzione, posto) {
+  disegnaCono(padre, numero, direzione) {
     svg("path", { d: tracciatoCono(direzione), class: "cono" }, padre);
     svg("circle", { r: RAGGIO_PUNTO, class: "punto" }, padre);
-    const [nx, ny] = puntoTarga(numero, direzione, posto);
+    const richiamo = svg("line", { class: "richiamo", visibility: "hidden" }, padre);
+    const [nx, ny] = puntoTarga(numero, direzione);
+    const gruppo = svg("g", { transform: `translate(${nx} ${ny})` }, padre);
     const l = larghezzaTarga(numero);
-    svg("rect", { x: nx - l / 2, y: ny - ALTEZZA_TARGA / 2, width: l, height: ALTEZZA_TARGA, class: "targa" }, padre);
-    const t = svg("text", { x: nx, y: ny + CORPO_NUMERO * 0.36, "font-size": CORPO_NUMERO, class: "numero" }, padre);
+    svg("rect", { x: -l / 2, y: -ALTEZZA_TARGA / 2, width: l, height: ALTEZZA_TARGA, class: "targa" }, gruppo);
+    const t = svg("text", { x: 0, y: CORPO_NUMERO * 0.36, "font-size": CORPO_NUMERO, class: "numero" }, gruppo);
     t.textContent = String(numero);
+    return { gruppo, richiamo };
   }
 
   /** foto: quelle della tavola mostrata. nascosta: numero da non disegnare (foto in spostamento). */
   impostaFoto(foto, nascosta = null) {
     this.foto = foto;
-    const posti = postiTarghe(foto);
     this.gruppoFoto.replaceChildren();
     this.marcatori = foto.filter((f) => f.numero !== nascosta).map((f) => {
       const el = svg("g", {
@@ -286,14 +292,30 @@ export class Planimetria {
         class: "marcatore", role: "button", tabindex: "0",
         "aria-label": `Foto ${f.numero}${f.locale ? ", " + f.locale : ""}`,
       }, this.gruppoFoto);
-      const posto = posti.get(f.numero);
       svg("circle", { r: RAGGIO_TOCCO, class: "area-tocco" }, el);
-      this.disegnaCono(el, f.numero, f.direzione, posto);
+      const parti = this.disegnaCono(el, f.numero, f.direzione);
       const r = (f.direzione * Math.PI) / 180;
       const centro = [Math.sin(r) * LUNGHEZZA / 2, -Math.cos(r) * LUNGHEZZA / 2];
-      return { el, foto: f, centro, targa: puntoTarga(f.numero, f.direzione, posto) };
+      return { el, foto: f, centro, targa: puntoTarga(f.numero, f.direzione), ...parti };
     });
+    this.disponi();
     this.applica();
+  }
+
+  /** Sposta le targhe che si coprirebbero: dipende dall'ingrandimento, quindi si rifà a zoom fermo. */
+  disponi() {
+    if (!this.pagina || !this.marcatori.length) return;
+    this.scalaDisposta = this.vista.s;
+    const targhe = disponiTarghe(this.marcatori.map(({ foto: f }) => ({
+      numero: f.numero, direzione: f.direzione, px: f.x * this.L * this.vista.s, py: f.y * this.A * this.vista.s,
+    })));
+    for (const m of this.marcatori) {
+      const { x, y, richiamo } = targhe.get(m.foto.numero);
+      m.targa = [x, y];
+      m.gruppo.setAttribute("transform", `translate(${x.toFixed(2)} ${y.toFixed(2)})`);
+      m.richiamo.setAttribute("visibility", richiamo ? "inherit" : "hidden");
+      if (richiamo) for (const [k, v] of Object.entries({ x1: richiamo[0], y1: richiamo[1], x2: x, y2: y })) m.richiamo.setAttribute(k, v);
+    }
   }
 
   /** posa: null = navigazione; { numero, punto } = posa attiva (punto null finché non si tocca). */

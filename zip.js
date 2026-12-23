@@ -42,7 +42,8 @@ function campiComuni(vista, pos, voce) {
 }
 
 /**
- * voci: [{ nome, blob, data? }]; avanzamento(fatti, totale) è facoltativo.
+ * voci: [{ nome, blob, data?, rileggi? }]; rileggi() riprende il Blob dall'archivio se non è più leggibile.
+ * avanzamento(fatti, totale) è facoltativo.
  * Restituisce un Blob application/zip.
  */
 export async function creaZip(voci, avanzamento) {
@@ -53,11 +54,20 @@ export async function creaZip(voci, avanzamento) {
   let posizione = 0;
 
   for (let i = 0; i < voci.length; i++) {
-    const { nome, blob, data = new Date() } = voci[i];
+    const { nome, data = new Date(), rileggi } = voci[i];
+    let { blob } = voci[i];
+    let crc;
+    try {
+      crc = await crc32(blob);
+    } catch (e) {
+      blob = rileggi && await rileggi();
+      if (!blob) throw e;
+      crc = await crc32(blob);
+    }
     const voce = {
       nome: codifica.encode(nome),
       dimensione: blob.size,
-      crc: await crc32(blob),
+      crc,
       ...dataDos(data),
     };
     const locale = new Uint8Array(30 + voce.nome.length);
@@ -77,13 +87,13 @@ export async function creaZip(voci, avanzamento) {
     parti.push(locale, blob);
     centrali.push(centrale);
     posizione += locale.length + blob.size;
-    if (posizione > LIMITE) throw new Error("Il pacchetto supera 4 GB: dividere il rilievo in più parti.");
+    if (posizione > LIMITE) throw new Error("Il pacchetto supera 4 GB.");
     avanzamento?.(i + 1, voci.length);
   }
 
   const lunghezzaCentrale = centrali.reduce((s, c) => s + c.length, 0);
   if (posizione + lunghezzaCentrale > LIMITE) {
-    throw new Error("Il pacchetto supera 4 GB: dividere il rilievo in più parti.");
+    throw new Error("Il pacchetto supera 4 GB.");
   }
   const coda = new DataView(new ArrayBuffer(22));
   coda.setUint32(0, 0x06054b50, true);

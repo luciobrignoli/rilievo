@@ -2,14 +2,15 @@
 import { creaZip } from "./zip.js";
 import { apriPdf, misurePagina } from "./documenti.js";
 import {
-  geometriaCono, postiTarghe, puntoTarga, larghezzaTarga, ALTEZZA_TARGA, CORPO_NUMERO, RAGGIO_PUNTO, LUNGHEZZA,
+  geometriaCono, disponiTarghe, larghezzaTarga, ALTEZZA_TARGA, CORPO_NUMERO, RAGGIO_PUNTO, LUNGHEZZA,
 } from "./cono.js";
-import { nomeSicuro, senzaEstensione, isoConOffset, tipoImmagine } from "./util.js";
+import { nomeSicuro, senzaEstensione, isoConOffset, tipoImmagine, leggiByte } from "./util.js";
 import * as db from "./db.js";
 
 const INK = [0x23 / 255, 0x1f / 255, 0x20 / 255];
 const VERDE = [0x54 / 255, 0xbe / 255, 0x8c / 255];
 const MASSIMO_RASTER = 14e6;
+const SOGLIA_PARTE = 150 * 1024 * 1024; // oltre questa misura il pacchetto si divide
 
 const cifre = (n, quante) => String(n).padStart(quante, "0");
 
@@ -45,16 +46,18 @@ function disegnaConi(lib, pagina, carattere, foto, misure) {
   const chiaveVelo = pagina.node.newExtGState("RilievoV", contesto.obj({ Type: "ExtGState", ca: 0.6, CA: 1, BM: PDFName.of("Normal") }));
   const chiavePieno = pagina.node.newExtGState("RilievoP", contesto.obj({ Type: "ExtGState", ca: 1, CA: 1, BM: PDFName.of("Normal") }));
   const s = scalaCono(misure);
-  const posti = postiTarghe(foto);
   const ft = Math.max(1, CORPO_MINIMO_PT / (CORPO_NUMERO * s)); // ingrandimento della sola targa
   const corpo = CORPO_NUMERO * ft;
   const at = ALTEZZA_TARGA * ft;
+  const targhe = disponiTarghe(foto.map((f) => ({
+    numero: f.numero, direzione: f.direzione, px: (f.x * misure.larghezza) / s, py: (f.y * misure.altezza) / s,
+  })), ft);
   const k = RAGGIO_PUNTO * 0.5523;
   const R = RAGGIO_PUNTO;
 
   for (const f of foto) {
     const g = geometriaCono(f.direzione);
-    const [nx, ny] = puntoTarga(f.numero, f.direzione, posti.get(f.numero), ft);
+    const { x: nx, y: ny, richiamo } = targhe.get(f.numero);
     const testo = String(f.numero);
     const lt = larghezzaTarga(f.numero) * ft;
     const x = nx - lt / 2;
@@ -81,6 +84,8 @@ function disegnaConi(lib, pagina, carattere, foto, misure) {
       lib.appendBezierCurve(-R, -k, -k, -R, 0, -R),
       lib.appendBezierCurve(k, -R, R, -k, R, 0),
       lib.fill(),
+      // Linea che lega al cono una targa spostata.
+      ...(richiamo ? [lib.moveTo(...richiamo), lib.lineTo(nx, ny), lib.stroke()] : []),
       lib.setFillingRgbColor(1, 1, 1),
       lib.moveTo(x, y),
       lib.lineTo(x + lt, y),
@@ -103,8 +108,8 @@ function disegnaConi(lib, pagina, carattere, foto, misure) {
 
 const inPdf = (byte) => new Blob([byte], { type: "application/pdf" });
 
-async function coniVettoriali(lib, blob, tavole, foto) {
-  const doc = await lib.PDFDocument.load(await blob.arrayBuffer(), { updateMetadata: false });
+async function coniVettoriali(lib, byte, tavole, foto) {
+  const doc = await lib.PDFDocument.load(byte, { updateMetadata: false });
   const pagine = doc.getPages();
   const carattere = await doc.embedFont(lib.StandardFonts.HelveticaBold);
   for (const t of tavole) {
@@ -173,18 +178,38 @@ function elencoCsv(foto, tavole) {
 }
 
 /**
+ * Divide le foto tra le parti nell'ordine dei numeri, senza mai spezzarne una.
+ * dimensioni: byte di ogni foto; fisso: byte che stanno solo nella parte 1. Restituisce la parte (da 1) di ogni foto.
+ */
+export function dividiInParti(dimensioni, fisso, soglia) {
+  let parte = 1;
+  let peso = fisso;
+  return dimensioni.map((d) => {
+    if (peso > 0 && peso + d > soglia) {
+      parte++;
+      peso = 0;
+    }
+    peso += d;
+    return parte;
+  });
+}
+
+/**
  * avanzamento(frazione 0..1, testo).
- * Restituisce { nome, blob, revisione, ripieghi: [nomi dei PDF resi come immagine] }.
+ * Restituisce { parti: [{ nome, blob }], revisione, ripieghi, senzaConi }: gli ultimi due sono i nomi
+ * dei PDF con i coni resi come immagine e di quelli per cui non è stato possibile disegnarli.
  */
 export async function preparaPacchetto(rilievoId, avanzamento) {
   avanzamento(0, "Lettura del rilievo…");
   const dati = await db.leggiRilievo(rilievoId);
   if (!dati) throw new Error("Rilievo non trovato.");
   const { rilievo, documenti, tavole, foto } = dati;
-  const lib = await import("./vendor/pdf-lib/pdf-lib.esm.min.js");
-  const voci = [];
+  // Senza pdf-lib mancherebbero solo i coni: foto e dati si consegnano comunque.
+  const lib = await import("./vendor/pdf-lib/pdf-lib.esm.min.js").catch((e) => { console.warn("pdf-lib", e); return null; });
+  const vociPdf = [];
   const ripieghi = [];
-  const passi = documenti.length + 2 * foto.length + 1;
+  const senzaConi = [];
+  const passi = 3 * documenti.length + 2 * foto.length + 2;
   let fatti = 0;
   const avanza = (testo) => avanzamento(Math.min(1, ++fatti / passi), testo);
 
@@ -194,31 +219,45 @@ export async function preparaPacchetto(rilievoId, avanzamento) {
     const percorso = { file: `planimetrie/${base}.pdf`, coni: `planimetrie_con_coni/${base}_coni.pdf` };
     percorsi.set(d.id, percorso);
     const sue = tavole.filter((t) => t.pdfId === d.id);
-    let conConi;
+    const rileggi = () => db.leggiDocumento(d.id);
+    const originale = await leggiByte(d.blob, rileggi);
+    let conConi = null;
     try {
-      conConi = await coniVettoriali(lib, d.blob, sue, foto);
-    } catch {
-      conConi = await coniSuImmagine(lib, d.blob, sue, foto);
-      ripieghi.push(d.nome);
+      conConi = await coniVettoriali(lib, originale, sue, foto);
+    } catch (e) {
+      console.warn("Coni su immagine", e);
+      try {
+        conConi = await coniSuImmagine(lib, inPdf(originale), sue, foto);
+        ripieghi.push(d.nome);
+      } catch (e2) {
+        console.warn("Coni non disegnati", e2);
+        percorso.coni = null;
+        senzaConi.push(d.nome);
+      }
     }
-    voci.push({ nome: percorso.file, blob: d.blob }, { nome: percorso.coni, blob: conConi });
+    vociPdf.push({ nome: percorso.file, blob: d.blob, rileggi });
+    if (conConi) vociPdf.push({ nome: percorso.coni, blob: conConi });
     avanza(`Planimetria ${i + 1} di ${documenti.length}`);
   }
 
-  const fotoJson = [];
+  const vociFoto = [];
   for (const [i, f] of foto.entries()) {
-    const blob = await db.leggiOriginale(f.id);
+    const rileggi = () => db.leggiOriginale(f.id);
+    const blob = await rileggi();
     if (!blob?.size) throw new Error(`Il file della foto ${f.numero} non è leggibile: rifare la foto oppure eliminarla.`);
     const tipo = await tipoImmagine(blob);
-    const file = `foto/${cifre(f.numero, 3)}_${nomeSicuro(f.locale) || "foto"}.${tipo?.estensione || "jpg"}`;
-    voci.push({ nome: file, blob, data: new Date(f.scattataIl) });
-    fotoJson.push({
-      numero: f.numero, file, tavola: f.tavolaId, x: f.x, y: f.y, direzione: f.direzione,
-      locale: f.locale, categoria: f.categoria, nota: f.nota, scattata_il: f.scattataIl,
-    });
+    const nome = `foto/${cifre(f.numero, 3)}_${nomeSicuro(f.locale) || "foto"}.${tipo?.estensione || "jpg"}`;
+    vociFoto.push({ nome, blob, rileggi, data: f.scattataIl ? new Date(f.scattataIl) : undefined });
     avanza(`Foto ${i + 1} di ${foto.length}`);
   }
 
+  const peso = vociPdf.reduce((s, v) => s + v.blob.size, 0);
+  const parteFoto = dividiInParti(vociFoto.map((v) => v.blob.size), peso, SOGLIA_PARTE);
+  const quante = Math.max(1, ...parteFoto);
+  const fotoJson = foto.map((f, i) => ({
+    numero: f.numero, file: vociFoto[i].nome, parte: parteFoto[i], tavola: f.tavolaId, x: f.x, y: f.y, direzione: f.direzione,
+    locale: f.locale, categoria: f.categoria, nota: f.nota, scattata_il: f.scattataIl,
+  }));
   const json = {
     schema: "briane-rilievo",
     versione: 1,
@@ -228,20 +267,24 @@ export async function preparaPacchetto(rilievoId, avanzamento) {
     data: rilievo.data,
     tecnico: rilievo.tecnico,
     esportato_il: isoConOffset(),
+    parti: quante,
     tavole: tavole.map((t) => ({
       id: t.id, nome: t.nome, file: percorsi.get(t.pdfId).file, file_coni: percorsi.get(t.pdfId).coni,
       pagina: t.pagina, larghezza_pt: t.larghezza, altezza_pt: t.altezza,
     })),
     foto: fotoJson,
   };
-  voci.unshift(
-    { nome: "rilievo.json", blob: new Blob([JSON.stringify(json, null, 2)], { type: "application/json" }) },
-    { nome: "elenco_foto.csv", blob: new Blob([elencoCsv(fotoJson, tavole)], { type: "text/csv" }) },
-  );
+  const voceJson = { nome: "rilievo.json", blob: new Blob([JSON.stringify(json, null, 2)], { type: "application/json" }) };
+  const voceCsv = { nome: "elenco_foto.csv", blob: new Blob([elencoCsv(fotoJson, tavole)], { type: "text/csv" }) };
 
-  const gia = fatti / passi;
-  const blob = await creaZip(voci, (n, totale) =>
-    avanzamento(gia + (1 - gia) * (n / totale), `Pacchetto: file ${n} di ${totale}`));
+  const intero = nomePacchetto(rilievo);
+  const parti = [];
+  for (let n = 1; n <= quante; n++) {
+    const voci = [voceJson, ...(n === 1 ? [voceCsv, ...vociPdf] : []), ...vociFoto.filter((_, i) => parteFoto[i] === n)];
+    const quale = quante > 1 ? `Parte ${n} di ${quante}` : "Pacchetto";
+    const blob = await creaZip(voci, (k, totale) => avanza(`${quale}: file ${k} di ${totale}`));
+    parti.push({ nome: quante > 1 ? intero.replace(/\.zip$/, `_parte${n}di${quante}.zip`) : intero, blob });
+  }
   avanzamento(1, "Pacchetto pronto");
-  return { nome: nomePacchetto(rilievo), blob, revisione: rilievo.revisione, ripieghi };
+  return { parti, revisione: rilievo.revisione, ripieghi, senzaConi };
 }

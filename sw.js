@@ -1,24 +1,24 @@
 // Service worker: precache completo, risposta prima dalla cache, aggiornamento solo su richiesta.
 // Il blocco GENERATO è scritto da build/gen-sw.mjs: non modificarlo a mano.
 /* GENERATO: inizio */
-const VERSIONE = "f7f2c6a78bb2";
+const VERSIONE = "59a30d793499";
 const ELENCO = [
-  ["app.js","2e5b84612b08"],
-  ["cono.js","abf0067dfb5a"],
-  ["db.js","d328ab9717ef"],
-  ["documenti.js","9e524ce697e0"],
-  ["export.js","5568f7144114"],
+  ["app.js","25c05f856d3a"],
+  ["cono.js","b5b718c76dd7"],
+  ["db.js","af9d7f20352a"],
+  ["documenti.js","7d1e7c8052bf"],
+  ["export.js","b17998bf5542"],
   ["icons/apple-touch-icon.png","55ae2304ab7e"],
   ["icons/icon-192.png","98e170e5c1fe"],
   ["icons/icon-512.png","102ff2e3226a"],
   ["icons/icon-maskable-512.png","5a43655ce312"],
   ["icons/logo.svg","20bc9d30c72e"],
-  ["index.html","8016125eefcb"],
+  ["index.html","ffa3768f0f95"],
   ["manifest.webmanifest","a94c1224a8d2"],
-  ["plan.js","d323a63badcd"],
-  ["style.css","bbf20f2b1247"],
-  ["ui.js","3f46d146534b"],
-  ["util.js","8b2c8b7b65f4"],
+  ["plan.js","e90ef03b6f21"],
+  ["style.css","4d75c9071f6c"],
+  ["ui.js","65ddf4cc26db"],
+  ["util.js","8f95434e60bc"],
   ["vendor/pdf-lib/pdf-lib.esm.min.js","a4eb247afbb2"],
   ["vendor/pdfjs/cmaps/78-EUC-H.bcmap","d92a261336dc"],
   ["vendor/pdfjs/cmaps/78-EUC-V.bcmap","61670bebc4e4"],
@@ -210,7 +210,7 @@ const ELENCO = [
   ["vendor/pdfjs/wasm/openjpeg.wasm","7ea4b2b04613"],
   ["vendor/pdfjs/wasm/openjpeg_nowasm_fallback.js","2855f1590e7f"],
   ["vendor/pdfjs/wasm/qcms_bg.wasm","663d86126d5f"],
-  ["zip.js","f654d1a9eb30"]
+  ["zip.js","f1f8021afd0a"]
 ];
 /* GENERATO: fine */
 
@@ -261,7 +261,15 @@ self.addEventListener("activate", (evento) => {
 self.addEventListener("message", (evento) => {
   const { tipo } = evento.data || {};
   if (tipo === "attiva") {
-    self.skipWaiting();
+    evento.waitUntil((async () => {
+      // Con altre schede aperte sulla versione vecchia l'attivazione mescolerebbe i moduli: si rimanda.
+      // Se non viene richiesta, avviene da sola quando tutte le schede sono chiuse.
+      const schede = (await self.clients.matchAll({ type: "window", includeUncontrolled: true }))
+        .filter((c) => c.url.startsWith(BASE));
+      const altre = schede.filter((c) => c.id !== evento.source?.id).length;
+      evento.ports[0]?.postMessage({ altre });
+      if (!altre) await self.skipWaiting();
+    })());
   } else if (tipo === "stato") {
     evento.waitUntil((async () => {
       let completo = false;

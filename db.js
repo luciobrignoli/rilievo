@@ -35,16 +35,25 @@ const attendi = (richiesta) => new Promise((ok, ko) => {
   richiesta.onerror = () => ko(richiesta.error);
 });
 
+/**
+ * Esegue il lavoro in una transazione. Se la connessione è caduta (tipico di Safari dopo una sospensione)
+ * riapre l'archivio e riprova UNA volta: perciò ogni lavoro deve poter essere ripetuto senza doppioni.
+ */
 async function transazione(archivi, modo, lavoro) {
-  let tx;
-  const avvia = async () => (await apri()).transaction(archivi, modo, modo === "readwrite" ? { durability: "strict" } : undefined);
   try {
-    tx = await avvia();
+    return await esegui(archivi, modo, lavoro);
   } catch (e) {
-    if (e?.name !== "InvalidStateError") throw e;
-    connessione = null; // connessione caduta: si riapre una volta
-    tx = await avvia();
+    if (!["InvalidStateError", "UnknownError"].includes(e?.name)) throw e;
+    const vecchia = connessione;
+    connessione = null;
+    vecchia?.then((db) => db.close()).catch(() => {});
+    return esegui(archivi, modo, lavoro);
   }
+}
+
+async function esegui(archivi, modo, lavoro) {
+  const db = await apri();
+  const tx = db.transaction(archivi, modo, modo === "readwrite" ? { durability: "strict" } : undefined);
   const conclusa = new Promise((ok, ko) => {
     tx.oncomplete = ok;
     tx.onabort = () => ko(tx.error || new Error("Salvataggio interrotto."));
@@ -95,23 +104,28 @@ export async function elencoRilievi() {
 
 /** dati: commessa, edificio, data, tecnico; documenti: [{id, nome, blob}]; tavole: [{...}] */
 export async function creaRilievo(id, dati, documenti, tavole) {
-  const salva = (preparati) => transazione(["rilievi", "pdf", "tavole"], "readwrite", async (a) => {
+  return conDocumenti(documenti, (preparati) => transazione(["rilievi", "pdf", "tavole"], "readwrite", async (a) => {
+    if (await attendi(a("rilievi").get(id))) return; // già salvato da un tentativo precedente
     a("rilievi").add({
       id, ...dati, creato: Date.now(), modificato: Date.now(),
       prossimoNumero: 1, revisione: 1, esportato: false, esportatoIl: null,
     });
     preparati.forEach((d, i) => a("pdf").add({ ...d, rilievoId: id, ordine: i }));
     tavole.forEach((t, i) => a("tavole").add({ ...t, rilievoId: id, ordine: i }));
-  });
+  }));
+}
+
+/** Come conBlob, per più PDF insieme. */
+async function conDocumenti(documenti, salva) {
   try {
-    await salva(documenti);
+    return await salva(documenti);
   } catch (e) {
     if (!["DataCloneError", "UnknownError"].includes(e?.name)) throw e;
     const preparati = [];
     for (const { blob, ...resto } of documenti) {
       preparati.push({ ...resto, byte: await blob.arrayBuffer(), tipo: "application/pdf" });
     }
-    await salva(preparati);
+    return salva(preparati);
   }
 }
 
@@ -133,14 +147,28 @@ export async function leggiRilievo(id) {
   });
 }
 
-export async function eliminaRilievo(id) {
+/** Rilievo con il numero di foto aggiornato, o null. */
+export async function statoRilievo(id) {
+  return transazione(["rilievi", "foto"], "readonly", async (a) => {
+    const [r, numeroFoto] = await Promise.all([
+      attendi(a("rilievi").get(id)), attendi(a("foto").index("rilievo").count(id)),
+    ]);
+    return r ? { ...r, numeroFoto } : null;
+  });
+}
+
+/** Elimina solo se il rilievo è ancora quello mostrato nella conferma; false se nel frattempo è cambiato. */
+export async function eliminaRilievo(id, revisione) {
   const figli = ["pdf", "tavole", "foto", "originali", "miniature"];
-  await transazione(["rilievi", "sospesi", ...figli], "readwrite", async (a) => {
+  return transazione(["rilievi", "sospesi", ...figli], "readwrite", async (a) => {
+    const r = await attendi(a("rilievi").get(id));
+    if (r && r.revisione !== revisione) return false;
     for (const nome of figli) {
       for (const chiave of await attendi(a(nome).index("rilievo").getAllKeys(id))) a(nome).delete(chiave);
     }
     a("sospesi").delete(id);
     a("rilievi").delete(id);
+    return true;
   });
 }
 
@@ -154,6 +182,19 @@ export async function segnaEsportato(id, revisione) {
   });
 }
 
+/** Cambia i dati del rilievo e aggiunge eventuali PDF in coda a quelli presenti. */
+export async function aggiornaRilievo(id, dati, documenti, tavole) {
+  return conDocumenti(documenti, (preparati) => transazione(["rilievi", "pdf", "tavole"], "readwrite", async (a) => {
+    const [pdf, presenti] = await Promise.all([delRilievo(a("pdf"), id), delRilievo(a("tavole"), id)]);
+    const dopo = (voci) => Math.max(-1, ...voci.map((v) => v.ordine)) + 1;
+    if (!preparati.some((d) => pdf.some((p) => p.id === d.id))) { // altrimenti già salvati da un tentativo precedente
+      preparati.forEach((d, i) => a("pdf").add({ ...d, rilievoId: id, ordine: dopo(pdf) + i }));
+      tavole.forEach((t, i) => a("tavole").add({ ...t, rilievoId: id, ordine: dopo(presenti) + i }));
+    }
+    return toccaRilievo(a, id, dati);
+  }));
+}
+
 export async function rinominaTavola(rilievoId, tavolaId, nome) {
   return transazione(["rilievi", "tavole"], "readwrite", async (a) => {
     const t = await attendi(a("tavole").get(tavolaId));
@@ -164,12 +205,14 @@ export async function rinominaTavola(rilievoId, tavolaId, nome) {
 
 // ---------- foto ----------
 
-/** Salva l'originale e assegna il numero nella stessa transazione. */
+/** Salva l'originale e assegna il numero nella stessa transazione. L'id nasce prima: ripetere non crea doppioni. */
 export async function aggiungiFoto(rilievoId, id, dati, blob) {
   return conBlob(blob, (contenuto) =>
     transazione(["rilievi", "foto", "originali", "sospesi"], "readwrite", async (a) => {
       const r = await attendi(a("rilievi").get(rilievoId));
       if (!r) throw new Error("Rilievo non trovato.");
+      const presente = await attendi(a("foto").get(id));
+      if (presente) return { foto: presente, rilievo: r }; // già salvata da un tentativo precedente
       const foto = { id, rilievoId, numero: r.prossimoNumero, ...dati };
       const rilievo = await toccaRilievo(a, rilievoId, { prossimoNumero: r.prossimoNumero + 1 });
       a("originali").add({ id, rilievoId, ...contenuto });
@@ -218,9 +261,17 @@ export async function leggiMiniatura(id) {
   return comeBlob(await transazione(["miniature"], "readonly", (a) => attendi(a("miniature").get(id))));
 }
 
-export async function salvaMiniatura(rilievoId, id, blob) {
+/** Salva la miniatura solo se nel frattempo la foto non è stata rifatta o eliminata. */
+export async function salvaMiniatura({ id, rilievoId, salvataIl }, blob) {
   return conBlob(blob, (contenuto) =>
-    transazione(["miniature"], "readwrite", async (a) => { a("miniature").put({ id, rilievoId, ...contenuto }); }));
+    transazione(["foto", "miniature"], "readwrite", async (a) => {
+      const f = await attendi(a("foto").get(id));
+      if (f?.salvataIl === salvataIl) a("miniature").put({ id, rilievoId, ...contenuto });
+    }));
+}
+
+export async function leggiDocumento(id) {
+  return comeBlob(await transazione(["pdf"], "readonly", (a) => attendi(a("pdf").get(id))));
 }
 
 // ---------- scatto in sospeso ----------

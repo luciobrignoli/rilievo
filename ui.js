@@ -1,15 +1,18 @@
 // Dialogo interno e avvisi brevi. I testi passano sempre da textContent.
 
 const dialogoEl = document.getElementById("dialogo");
-let chiusura = null;
+let chiusura = null; // funzione che chiude il dialogo aperto
+let obbligato = null; // promessa del dialogo che ammette solo una scelta esplicita
 
 /**
  * pulsanti: [{ testo, valore, testid?, classe? }]; contenuto: nodo facoltativo.
+ * obbligatorio: niente Esc, tasto indietro o sostituzione da parte di altri dialoghi.
  * Restituisce il valore scelto, oppure null se il dialogo viene chiuso.
  */
-export function dialogo({ titolo, testo = "", contenuto = null, pulsanti }) {
+export async function dialogo({ titolo, testo = "", contenuto = null, pulsanti, obbligatorio = false }) {
+  while (obbligato) await obbligato;
   chiudiDialogo();
-  return new Promise((ok) => {
+  const scelta = new Promise((ok) => {
     const h = document.createElement("h2");
     h.id = "dialogo-titolo";
     h.textContent = titolo;
@@ -23,7 +26,7 @@ export function dialogo({ titolo, testo = "", contenuto = null, pulsanti }) {
     const riga = document.createElement("div");
     riga.className = "dialogo-pulsanti";
     chiusura = (valore) => {
-      chiusura = null;
+      chiusura = obbligato = null;
       dialogoEl.close();
       ok(valore);
     };
@@ -40,23 +43,32 @@ export function dialogo({ titolo, testo = "", contenuto = null, pulsanti }) {
     dialogoEl.replaceChildren(...parti);
     dialogoEl.showModal();
   });
+  if (obbligatorio) obbligato = scelta;
+  return scelta;
 }
 
+/** Chiude il dialogo aperto senza scelta; non ha effetto su quelli obbligatori. */
 export function chiudiDialogo() {
-  chiusura?.(null);
+  if (!obbligato) chiusura?.(null);
 }
 
 dialogoEl.addEventListener("cancel", (e) => {
   e.preventDefault();
   chiudiDialogo();
 });
+// Chrome può chiudere il dialogo al secondo Esc o Indietro ignorando preventDefault: se serve una scelta si riapre.
+dialogoEl.addEventListener("close", () => {
+  if (!chiusura || dialogoEl.open) return;
+  if (obbligato) dialogoEl.showModal();
+  else chiudiDialogo();
+});
 
-export async function conferma(titolo, testo, siTesto, noTesto = "Annulla") {
+export async function conferma(titolo, testo, siTesto, { noTesto = "Annulla", classe = "primario" } = {}) {
   return (await dialogo({
     titolo, testo,
     pulsanti: [
       { testo: noTesto, valore: false, testid: "conferma-no" },
-      { testo: siTesto, valore: true, testid: "conferma-si", classe: "primario" },
+      { testo: siTesto, valore: true, testid: "conferma-si", classe },
     ],
   })) === true;
 }

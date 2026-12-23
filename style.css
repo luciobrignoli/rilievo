@@ -82,7 +82,7 @@ select {
 .apri-rilievo { flex: 1; min-width: 0; border: 0; text-align: left; font-weight: normal; display: flex; flex-direction: column; gap: 4px; padding: 12px; }
 .apri-rilievo strong { font-size: 18px; overflow-wrap: anywhere; }
 .apri-rilievo > span { overflow-wrap: anywhere; }
-.elimina-rilievo { border: 0; border-left: 1px solid var(--ink); font-weight: normal; }
+.elimina-rilievo { align-self: center; margin-right: 10px; }
 .stato { align-self: flex-start; padding: 2px 8px; font-weight: bold; background: var(--avviso); color: var(--ink); }
 .stato.fatto { background: var(--verde); }
 .stato-app { display: flex; flex-direction: column; gap: 4px; padding: 12px; background: var(--panel); }
@@ -173,3 +173,14 @@ dialog .campo { margin-top: 14px; }
   #vista-plan .barra.colonna > * { flex: 1; }
   .posa-testo { min-height: 0; }
 }
+
+.parti { display: flex; flex-direction: column; gap: 10px; }
+.parti:empty { display: none; }
+.parti li { border: 1px solid var(--ink); padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.parti .inviata { align-self: flex-start; padding: 2px 8px; font-weight: bold; background: var(--verde); }
+.richiamo { stroke: var(--ink); stroke-width: 1.4; }
+h1:focus { outline: none; }
+button.distruttivo { background: var(--fondo); border: 3px solid var(--ink); }
+button.distruttivo:active { background: var(--ink); color: var(--fondo); }
+.testata > #btn-dati { font-weight: normal; }
+.nota { padding-left: 10px; border-left: 6px solid var(--verde); }

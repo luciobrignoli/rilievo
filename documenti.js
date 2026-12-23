@@ -1,4 +1,5 @@
 // Apertura dei PDF con pdf.js (tutto locale, anche font, cmap e wasm).
+import { leggiByte } from "./util.js";
 
 const CARTELLA = new URL("vendor/pdfjs/", import.meta.url).href;
 let libreria = null;
@@ -11,11 +12,11 @@ export function caricaPdfjs() {
   return libreria;
 }
 
-/** Apre un PDF. Chi chiama deve poi invocare chiudi(). */
-export async function apriPdf(blob) {
+/** Apre un PDF. rileggi() lo riprende dall'archivio se il Blob non è più leggibile. Chi chiama deve poi invocare chiudi(). */
+export async function apriPdf(blob, rileggi) {
   const pdfjs = await caricaPdfjs();
   const compito = pdfjs.getDocument({
-    data: new Uint8Array(await blob.arrayBuffer()),
+    data: new Uint8Array(await leggiByte(blob, rileggi)),
     cMapUrl: CARTELLA + "cmaps/",
     cMapPacked: true,
     standardFontDataUrl: CARTELLA + "standard_fonts/",
@@ -30,9 +31,9 @@ export async function apriPdf(blob) {
 }
 
 export function messaggioErrorePdf(e) {
-  if (e?.name === "PasswordException") return "è protetto da password";
-  if (e?.name === "InvalidPDFException") return "non è un PDF valido o è danneggiato";
-  return "non è leggibile";
+  if (e?.name === "PasswordException") return "PDF danneggiato o protetto: serve una password";
+  if (e?.name === "InvalidPDFException") return "PDF danneggiato o protetto, oppure il file non è un PDF";
+  return "PDF danneggiato o protetto: non si riesce ad aprirlo";
 }
 
 /** Riquadro visibile (CropBox) e rotazione di una pagina, con le misure come visualizzata. */

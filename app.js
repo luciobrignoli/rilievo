@@ -6,7 +6,7 @@ import { preparaPacchetto } from "./export.js";
 import { dialogo, chiudiDialogo, conferma, chiediTesto, avviso } from "./ui.js";
 import {
   nuovoId, dataLocale, dataLeggibile, isoConOffset, senzaEstensione, dimensioneLeggibile,
-  tipoImmagine, creaMiniatura, erroreDiSpazio,
+  tipoImmagine, creaMiniatura, erroreDiSpazio, dataScattoExif, momentoLeggibile,
 } from "./util.js";
 
 const $ = (id) => document.getElementById(id);
@@ -22,6 +22,9 @@ const pulsante = (testo, classe, azione) => {
   b.addEventListener("click", azione);
   return b;
 };
+
+const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const installata = navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches;
 
 // Rilievo aperto: { rilievo, documenti, tavole, foto }
 let aperto = null;
@@ -45,19 +48,27 @@ function segnalaErrore(e, contesto) {
 }
 
 // ---------- navigazione ----------
-// #nuovo | #r/<id> | #r/<id>/foto | #r/<id>/scheda/<idFoto> | #r/<id>/esporta
+// #nuovo | #r/<id> | #r/<id>/dati | #r/<id>/foto | #r/<id>/scheda/<idFoto> | #r/<id>/esporta
 
 const VISTE = ["elenco", "nuovo", "plan", "foto", "scheda", "esporta"];
 let turnoRotta = 0;
+let rottaCorrente = { hash: "", stato: null };
 
 function mostraVista(nome) {
+  const cambia = $(`vista-${nome}`).hidden;
   for (const v of VISTE) $(`vista-${v}`).hidden = v !== nome;
+  if (!cambia) return;
+  // Il fuoco passa al titolo: chi usa un lettore di schermo sa di aver cambiato schermata.
+  const titolo = $(`vista-${nome}`).querySelector("h1");
+  titolo.tabIndex = -1;
+  titolo.focus({ preventScroll: true });
 }
 
 const paginaBase = () => location.href.split("#")[0];
 
 /** Apre una rotta; history.state.da ricorda la schermata di provenienza. */
 function vai(rotta, sostituisci = false) {
+  if (trattieni(false)) return undefined;
   if (location.hash !== rotta) {
     if (sostituisci) history.replaceState(history.state, "", paginaBase() + rotta);
     else history.pushState({ da: location.hash }, "", paginaBase() + rotta);
@@ -71,10 +82,36 @@ function indietro(...previste) {
   else vai(previste[0], true);
 }
 
+/**
+ * Decide se una navigazione va fermata; in quel caso rimette la rotta corrente e dà seguito alla richiesta.
+ * dalTelefono: tasto o gesto Indietro (popstate), che durante la posa annulla solo la posa.
+ */
+function trattieni(dalTelefono) {
+  const annullaPosa = dalTelefono && posa && !$("vista-plan").hidden;
+  if (!salvataggioInCorso && !moduloSporco && !annullaPosa) return false;
+  if (location.hash !== rottaCorrente.hash) {
+    history.pushState(rottaCorrente.stato, "", paginaBase() + rottaCorrente.hash);
+  }
+  if (salvataggioInCorso) avviso("Attendere: la foto non è ancora salvata.");
+  else if (moduloSporco) lasciaModulo();
+  else abbandonaPosa().then(aggiornaPlan);
+  return true;
+}
+
+async function lasciaModulo() {
+  if (!await conferma("Uscire senza salvare?", "I dati inseriti andranno persi.", "Esci", { noTesto: "Resta" })) return;
+  moduloSporco = false;
+  indietro(aperto ? rottaRilievo() : "");
+}
+window.addEventListener("beforeunload", (e) => {
+  if (salvataggioInCorso) e.preventDefault();
+});
+
 const rottaRilievo = () => `#r/${aperto.rilievo.id}`;
 
 async function instrada() {
   const turno = ++turnoRotta;
+  rottaCorrente = { hash: location.hash, stato: history.state };
   chiudiDialogo();
   const [sezione, id, parte, idFoto] = location.hash.slice(1).split("/");
   const arrivo = sezione === "r" && id ? parte || "plan" : sezione;
@@ -89,6 +126,7 @@ async function instrada() {
       }
       if (turno !== turnoRotta) return;
       if (parte === "foto") return mostraFoto();
+      if (parte === "dati") return mostraModulo(true);
       if (parte === "scheda") {
         const f = aperto.foto.find((x) => x.id === idFoto);
         return f ? mostraScheda(f) : vai(rottaRilievo(), true);
@@ -97,7 +135,7 @@ async function instrada() {
       return mostraPlan();
     }
     chiudiRilievo();
-    if (sezione === "nuovo") return mostraNuovo();
+    if (sezione === "nuovo") return mostraModulo(false);
     await mostraElenco();
   } catch (e) {
     segnalaErrore(e, "Apertura non riuscita.");
@@ -107,6 +145,7 @@ async function instrada() {
 }
 
 window.addEventListener("popstate", () => {
+  if (trattieni(true)) return;
   // Dalla planimetria il tasto indietro del telefono porta sempre all'elenco, anche se la cronologia
   // contiene schermate intermedie dello stesso rilievo.
   if (!$("vista-plan").hidden && location.hash.startsWith("#r/")) vai("", true);
@@ -143,7 +182,7 @@ async function mostraElenco() {
       el("span", "", r.numeroFoto === 1 ? "1 foto" : `${r.numeroFoto} foto`),
       stato,
     );
-    const elimina = pulsante("Elimina", "elimina-rilievo", () => eliminaRilievo(r));
+    const elimina = pulsante("Elimina", "elimina-rilievo distruttivo", () => eliminaRilievo(r.id));
     elimina.dataset.testid = "elimina-rilievo";
     elimina.setAttribute("aria-label", `Elimina il rilievo ${r.edificio}`);
     li.append(apri, elimina);
@@ -161,14 +200,21 @@ async function mostraElenco() {
   aggiornaSpazio();
 }
 
-async function eliminaRilievo(r) {
-  const avvertenza = r.numeroFoto && !r.esportato ? "ATTENZIONE: contiene foto non esportate. " : "";
-  const quante = r.numeroFoto === 1 ? "1 foto" : `${r.numeroFoto} foto`;
-  if (!await conferma(`Eliminare «${r.edificio}»?`,
-    `${avvertenza}Planimetrie e ${quante} verranno tolte da questo telefono. L’operazione non si può annullare.`, "Elimina")) return;
+async function eliminaRilievo(id) {
   try {
-    await db.eliminaRilievo(r.id);
-    await mostraElenco();
+    let premessa = "";
+    for (;;) {
+      // Lo stato si rilegge: l'elenco può essere vecchio, se l'app è aperta anche in un'altra scheda.
+      const r = await db.statoRilievo(id);
+      if (!r) break;
+      const avvertenza = r.numeroFoto && !r.esportato ? "ATTENZIONE: contiene foto non esportate. " : "";
+      const quante = r.numeroFoto === 1 ? "1 foto" : `${r.numeroFoto} foto`;
+      if (!await conferma(`Eliminare «${r.edificio}»?`,
+        `${premessa}${avvertenza}Planimetrie e ${quante} verranno tolte da questo telefono. L’operazione non si può annullare.`, "Elimina definitivamente", { classe: "distruttivo" })) break;
+      if (await db.eliminaRilievo(id, r.revisione)) break;
+      premessa = "Il rilievo è cambiato nel frattempo: ricontrollare. ";
+    }
+    if (!$("vista-elenco").hidden) await mostraElenco();
   } catch (e) {
     segnalaErrore(e, "Eliminazione non riuscita.");
   }
@@ -193,25 +239,43 @@ async function chiediPersistenza() {
 
 // ---------- nuovo rilievo ----------
 
+// Lo stesso modulo crea un rilievo o ne modifica i dati e aggiunge PDF.
+
 const CHIAVE_TECNICO = "rilievo-briane-tecnico";
+const ATTESA_LETTURA = 60000;
 let pdfScelti = []; // { id, nome, blob, tavole: [{ id, pdfId, nome, pagina, ... }] }
 let letturaPdf = Promise.resolve();
-let turnoNuovo = 0;
+let turnoModulo = 0;
+let moduloSporco = false; // ci sono dati inseriti e non salvati
 
-function mostraNuovo() {
-  turnoNuovo++;
+/** esistente: false = nuovo rilievo, true = dati del rilievo aperto. */
+function mostraModulo(esistente) {
+  turnoModulo++;
   $("modulo-nuovo").reset();
-  $("n-data").value = dataLocale();
-  try { $("n-tecnico").value = localStorage.getItem(CHIAVE_TECNICO) || ""; } catch { /* memoria negata */ }
+  const r = esistente ? aperto.rilievo : null;
+  let tecnico = "";
+  try { tecnico = localStorage.getItem(CHIAVE_TECNICO) || ""; } catch { /* memoria negata */ }
+  $("n-commessa").value = r?.commessa ?? "";
+  $("n-edificio").value = r?.edificio ?? "";
+  $("n-data").value = r?.data ?? dataLocale();
+  $("n-tecnico").value = r?.tecnico ?? tecnico;
+  $("n-titolo").textContent = r ? "Dati del rilievo" : "Nuovo rilievo";
+  $("n-indietro").textContent = r ? "‹ Tavola" : "‹ Rilievi";
+  $("n-nota").hidden = Boolean(r);
+  $("n-etichetta-pdf").textContent = r ? "Planimetrie in PDF già presenti" : "Planimetrie in PDF (almeno una)";
+  $("n-pdf").nextElementSibling.textContent = r ? "Aggiungi altri PDF" : "Scegli i PDF";
+  $("n-presenti").replaceChildren(...(r ? aperto.documenti : []).map((d) => el("li", "nome-file", d.nome)));
+  $("btn-crea").textContent = r ? "Salva" : "Crea rilievo";
   pdfScelti = [];
   letturaPdf = Promise.resolve();
-  erroreNuovo("");
+  moduloSporco = false;
+  erroreModulo("");
   $("n-lettura").hidden = true;
   disegnaPdfScelti();
   mostraVista("nuovo");
 }
 
-function erroreNuovo(testo) {
+function erroreModulo(testo) {
   $("n-errore").textContent = testo;
   $("n-errore").hidden = !testo;
 }
@@ -238,36 +302,70 @@ function disegnaPdfScelti() {
   }));
 }
 
+/**
+ * Copia subito il file in memoria: uno su OneDrive o iCloud può risultare vuoto, illeggibile
+ * o non arrivare mai se manca la rete. null se non è disponibile.
+ */
+async function leggiFileScelto(file) {
+  let attesa;
+  try {
+    const byte = await Promise.race([
+      file.arrayBuffer(),
+      new Promise((_, ko) => { attesa = setTimeout(() => ko(new Error("Tempo scaduto")), ATTESA_LETTURA); }),
+    ]);
+    return byte.byteLength ? new Blob([byte], { type: "application/pdf" }) : null;
+  } catch (e) {
+    console.warn("File non disponibile", e);
+    return null;
+  } finally {
+    clearTimeout(attesa);
+  }
+}
+
+$("modulo-nuovo").addEventListener("input", () => { moduloSporco = true; });
+
 $("n-pdf").addEventListener("change", (e) => {
   const file = [...e.target.files];
   e.target.value = "";
   if (!file.length) return;
-  const turno = turnoNuovo;
-  erroreNuovo("");
+  moduloSporco = true;
+  const turno = turnoModulo;
+  erroreModulo("");
   $("n-lettura").hidden = false;
   letturaPdf = letturaPdf.then(async () => {
     const errori = [];
     for (const f of file) {
+      const blob = await leggiFileScelto(f);
+      if (turno !== turnoModulo) return;
+      if (!blob) {
+        errori.push(`«${f.name}»: PDF non disponibile sul telefono. Se è su OneDrive o iCloud, scaricarlo prima con la rete.`);
+        continue;
+      }
+      const uguale = (d) => d.nome === f.name && d.blob.size === blob.size;
+      if (pdfScelti.some(uguale) || (aperto && aperto.documenti.some(uguale))) {
+        errori.push(`«${f.name}»: è già nel rilievo.`);
+        continue;
+      }
       try {
-        const pagine = await leggiPagine(f);
-        if (turno !== turnoNuovo) return;
+        const pagine = await leggiPagine(blob);
+        if (turno !== turnoModulo) return;
         const id = nuovoId();
         const nome = senzaEstensione(f.name) || "Planimetria";
         pdfScelti.push({
-          id, nome: f.name, blob: f,
+          id, nome: f.name, blob,
           tavole: pagine.map((p) => ({
             id: nuovoId(), pdfId: id, nome: pagine.length > 1 ? `${nome} – p. ${p.pagina}` : nome, ...p,
           })),
         });
       } catch (err) {
         console.warn("PDF non letto", err);
-        errori.push(`«${f.name}» ${messaggioErrorePdf(err)}.`);
+        errori.push(`«${f.name}»: ${messaggioErrorePdf(err)}.`);
       }
     }
-    if (turno !== turnoNuovo) return;
+    if (turno !== turnoModulo) return;
     $("n-lettura").hidden = true;
     disegnaPdfScelti();
-    if (errori.length) erroreNuovo(errori.join(" "));
+    if (errori.length) erroreModulo(errori.join(" "));
   });
 });
 
@@ -275,8 +373,10 @@ $("modulo-nuovo").addEventListener("submit", async (e) => {
   e.preventDefault();
   if ($("btn-crea").disabled) return;
   $("btn-crea").disabled = true;
+  const turno = turnoModulo;
   try {
     await letturaPdf;
+    if (turno !== turnoModulo) return;
     const dati = {
       commessa: $("n-commessa").value.trim(),
       edificio: $("n-edificio").value.trim(),
@@ -285,23 +385,36 @@ $("modulo-nuovo").addEventListener("submit", async (e) => {
     };
     const mancano = [];
     if (!dati.edificio) mancano.push("il nome dell’edificio");
-    if (!pdfScelti.length) mancano.push("almeno un PDF della planimetria");
+    if (!aperto && !pdfScelti.length) mancano.push("almeno un PDF della planimetria");
     if (mancano.length) {
       // Se un PDF è stato rifiutato, il motivo resta leggibile.
-      const motivo = !pdfScelti.length && $("n-errore").textContent.startsWith("«") ? $("n-errore").textContent + " " : "";
-      erroreNuovo(`${motivo}Manca ${mancano.join(" e ")}.`);
+      const motivo = !pdfScelti.length && $("n-errore").textContent.startsWith("«") ? $("n-errore").textContent.replace(/ Manca .*$/, "") + " " : "";
+      erroreModulo(`${motivo}Manca ${mancano.join(" e ")}.`);
       if (!dati.edificio) $("n-edificio").focus();
       return;
     }
-    try { localStorage.setItem(CHIAVE_TECNICO, dati.tecnico); } catch { /* memoria negata */ }
-    const id = nuovoId();
-    await db.creaRilievo(id, dati,
-      pdfScelti.map(({ id: pdfId, nome, blob }) => ({ id: pdfId, nome, blob })),
-      pdfScelti.flatMap((p) => p.tavole.map((t) => ({ ...t, nome: t.nome.trim() || `${senzaEstensione(p.nome)} – p. ${t.pagina}` }))));
-    chiediPersistenza();
-    vai(`#r/${id}`, true);
+    if (dati.tecnico) try { localStorage.setItem(CHIAVE_TECNICO, dati.tecnico); } catch { /* memoria negata */ }
+    const documenti = pdfScelti.map(({ id: pdfId, nome, blob }) => ({ id: pdfId, nome, blob }));
+    const tavole = pdfScelti.flatMap((p) => p.tavole.map((t) => ({ ...t, nome: t.nome.trim() || `${senzaEstensione(p.nome)} – p. ${t.pagina}` })));
+    if (aperto) {
+      const { id } = aperto.rilievo;
+      await db.aggiornaRilievo(id, dati, documenti, tavole);
+      const nuovi = await db.leggiRilievo(id);
+      if (turno !== turnoModulo || !nuovi) return;
+      aperto = nuovi;
+      tavola = nuovi.tavole.find((t) => t.id === (tavole[0]?.id ?? tavola.id));
+      moduloSporco = false;
+      avviso(tavole.length ? "Dati salvati e planimetria aggiunta." : "Dati salvati.");
+      indietro(rottaRilievo());
+    } else {
+      const id = nuovoId();
+      await db.creaRilievo(id, dati, documenti, tavole);
+      moduloSporco = false;
+      chiediPersistenza();
+      vai(`#r/${id}`, true);
+    }
   } catch (err) {
-    segnalaErrore(err, "Il rilievo non è stato creato.");
+    segnalaErrore(err, aperto ? "Dati NON salvati." : "Il rilievo non è stato creato.");
   } finally {
     $("btn-crea").disabled = false;
   }
@@ -391,7 +504,7 @@ async function mostraPlan() {
       plan.svuota();
       documentoAperto?.chiudi();
       documentoAperto = null;
-      const d = await apriPdf(aperto.documenti.find((x) => x.id === richiesta.pdfId).blob);
+      const d = await apriPdf(aperto.documenti.find((x) => x.id === richiesta.pdfId).blob, () => db.leggiDocumento(richiesta.pdfId));
       if (tavolaMostrata !== richiesta.id) return d.chiudi();
       documentoAperto = { pdfId: richiesta.pdfId, ...d };
     }
@@ -410,6 +523,7 @@ async function mostraPlan() {
 }
 
 $("btn-elenco").addEventListener("click", () => indietro(""));
+$("btn-dati").addEventListener("click", () => vai(`${rottaRilievo()}/dati`));
 $("btn-foto").addEventListener("click", () => vai(`${rottaRilievo()}/foto`));
 $("btn-esporta").addEventListener("click", () => {
   if (!aperto.foto.length) return avviso("Nessuna foto da esportare.");
@@ -460,6 +574,7 @@ function aggiornaBarraPosa() {
   $("barra-posa").hidden = !posa;
   $("p-tavola").disabled = Boolean(posa);
   $("btn-rinomina").disabled = Boolean(posa);
+  $("btn-dati").disabled = Boolean(posa);
   if (!posa) return;
   const { tipo, punto, ripresa } = posa;
   const sposta = tipo === "sposta";
@@ -492,6 +607,7 @@ function salvaSospeso() {
 
 async function posaCambiata(punto) {
   if (!posa) return;
+  if (salvataggioInCorso) return aggiornaPlan(); // la foto si salva dov'era: il cono torna lì
   posa.punto = punto;
   posa.ripresa = false;
   aggiornaBarraPosa();
@@ -549,18 +665,20 @@ for (const id of ["input-camera", "input-galleria"]) {
 async function riceviFoto(file, dallaGalleria) {
   if (salvataggioInCorso) return;
   if (!posa?.punto || posa.tipo === "sposta") return avviso("Indicare prima il punto di ripresa sulla tavola.");
-  const { tipo, fotoId, punto } = posa;
+  // Tutto ciò che identifica la foto si fissa qui, prima di ogni attesa.
+  const { tipo, fotoId } = posa;
+  const { x, y, direzione } = posa.punto;
+  const collocazione = { tavolaId: tavola.id, x, y, direzione };
   const rilievoId = aperto.rilievo.id;
-  // Dalla galleria vale la data del file, se plausibile; dalla fotocamera vale adesso.
-  const adesso = new Date();
-  const delFile = new Date(file.lastModified || 0);
-  const quando = dallaGalleria && delFile.getFullYear() > 2000 && delFile < adesso ? delFile : adesso;
-  const scattataIl = isoConOffset(quando);
+  const nuovoIdFoto = nuovoId(); // resta lo stesso se si riprova: nessun doppione
+  const salvataIl = Date.now();
+  let scattataIl = isoConOffset(); // vale per la fotocamera; dalla galleria conta solo la data scritta nella foto
 
   salvataggioInCorso = true;
   aggiornaBarraPosa();
   let esito = null;
   try {
+    if (dallaGalleria) scattataIl = await dataScattoExif(file);
     while (!esito) {
       try {
         if (!file.size || !await tipoImmagine(file)) {
@@ -568,10 +686,9 @@ async function riceviFoto(file, dallaGalleria) {
           return;
         }
         esito = tipo === "rifai"
-          ? await db.sostituisciFoto(rilievoId, fotoId, { scattataIl }, file)
-          : await db.aggiungiFoto(rilievoId, nuovoId(), {
-            tavolaId: tavola.id, x: punto.x, y: punto.y, direzione: punto.direzione,
-            locale: "", categoria: "", nota: "", scattataIl,
+          ? await db.sostituisciFoto(rilievoId, fotoId, { ...collocazione, scattataIl, salvataIl }, file)
+          : await db.aggiungiFoto(rilievoId, nuovoIdFoto, {
+            ...collocazione, locale: "", categoria: "", nota: "", scattataIl, salvataIl,
           }, file);
       } catch (e) {
         if (!await fotoNonSalvata(e, file)) return;
@@ -579,8 +696,9 @@ async function riceviFoto(file, dallaGalleria) {
     }
   } finally {
     salvataggioInCorso = false;
-    if (!esito) aggiornaBarraPosa();
+    if (!esito && aperto) aggiornaBarraPosa();
   }
+  if (aperto?.rilievo.id !== rilievoId) return; // la foto è salva nel suo rilievo, che non è più quello aperto
   posa = null;
   aperto.rilievo = esito.rilievo;
   aperto.foto = [...aperto.foto.filter((f) => f.id !== esito.foto.id), esito.foto].sort((a, b) => a.numero - b.numero);
@@ -591,20 +709,28 @@ async function riceviFoto(file, dallaGalleria) {
 async function fotoNonSalvata(errore, file) {
   console.warn("Foto non salvata", errore);
   const spazio = erroreDiSpazio(errore);
+  const daCondividere = new File([file], file.name || "foto.jpg", { type: file.type || "image/jpeg" });
+  const puo = condivisibile(daCondividere);
   for (;;) {
     const scelta = await dialogo({
+      obbligatorio: true,
       titolo: "Foto NON salvata",
       testo: spazio
-        ? "Spazio esaurito: il telefono non ha più posto per l’app. Liberare spazio e riprovare, oppure scaricare la foto per non perderla."
-        : `Il salvataggio non è riuscito (${errore?.message || "errore sconosciuto"}). Riprovare, oppure scaricare la foto per non perderla.`,
+        ? "Spazio esaurito: il telefono non ha più posto per l’app. Liberare spazio e riprovare, oppure salvare la foto altrove per non perderla."
+        : `Il salvataggio non è riuscito (${errore?.message || "errore sconosciuto"}). Riprovare, oppure salvare la foto altrove per non perderla.`,
       pulsanti: [
         { testo: "Rinuncia", valore: "no" },
+        ...(puo ? [{ testo: "Condividi la foto", valore: "condividi" }] : []),
         { testo: "Scarica la foto", valore: "scarica" },
         { testo: "Riprova", valore: "si", classe: "primario largo" },
       ],
     });
     if (scelta === "si") return true;
-    if (scelta !== "scarica") return false;
+    if (scelta === "condividi") {
+      await condividiFile(daCondividere);
+      continue;
+    }
+    if (scelta === "no") return false;
     await scaricaFile(file.name || "foto.jpg", file).catch((e) => avviso(`Scaricamento non riuscito. ${e.message}`));
   }
 }
@@ -631,14 +757,14 @@ const miniatureInCorso = new Map();
 
 /** Restituisce la miniatura, creandola la prima volta; null se il formato non si può mostrare. */
 function miniatura(foto) {
-  const chiave = `${foto.id}|${foto.scattataIl}`;
+  const chiave = `${foto.id}|${foto.salvataIl}`;
   if (!miniatureInCorso.has(chiave)) {
     const lavoro = (async () => {
       const pronta = await db.leggiMiniatura(foto.id);
       if (pronta) return pronta;
       const originale = await db.leggiOriginale(foto.id);
       const nuova = originale && await creaMiniatura(originale);
-      if (nuova) await db.salvaMiniatura(foto.rilievoId, foto.id, nuova).catch((e) => console.warn("Miniatura non salvata", e));
+      if (nuova) await db.salvaMiniatura({ ...foto }, nuova).catch((e) => console.warn("Miniatura non salvata", e));
       return nuova;
     })().finally(() => miniatureInCorso.delete(chiave));
     miniatureInCorso.set(chiave, lavoro);
@@ -665,6 +791,7 @@ async function mostraScheda(foto) {
   $("s-locale").value = foto.locale;
   $("s-categoria").value = foto.categoria;
   $("s-nota").value = foto.nota;
+  $("s-data").textContent = momentoLeggibile(foto.scattataIl);
   $("s-miniatura").hidden = true;
   $("s-miniatura").alt = `Foto ${foto.numero}`;
   $("s-senza").hidden = false;
@@ -747,7 +874,7 @@ $("btn-sposta").addEventListener("click", () => {
 $("btn-elimina-foto").addEventListener("click", async () => {
   const f = fotoInScheda;
   if (!await conferma(`Eliminare la foto ${f.numero}?`,
-    "La foto verrà tolta da questo telefono. L’operazione non si può annullare e il numero non sarà riusato.", "Elimina")) return;
+    "La foto verrà tolta da questo telefono. L’operazione non si può annullare e il numero non sarà riusato.", "Elimina definitivamente", { classe: "distruttivo" })) return;
   try {
     const rilievo = await db.eliminaFoto(aperto.rilievo.id, f.id);
     aperto.rilievo = rilievo;
@@ -827,20 +954,21 @@ $("f-filtro").addEventListener("change", (e) => {
 const esportazione = {
   turno: 0,
   pacchetto: null,
-  file: null,
-  url: null,
+  url: [],
 
   lascia() {
     this.turno++;
-    this.pacchetto = this.file = null;
-    if (this.url) URL.revokeObjectURL(this.url);
-    this.url = null;
+    this.pacchetto = null;
+    this.url.forEach((u) => URL.revokeObjectURL(u));
+    this.url = [];
+    for (const b of $("e-barra").querySelectorAll(".azione-parte")) b.remove();
+    $("e-parti").replaceChildren();
   },
 
   async mostra() {
     this.lascia();
     const turno = this.turno;
-    for (const id of ["btn-riprova", "btn-scarica", "btn-condividi", "e-esito", "e-ripiego", "e-nota"]) $(id).hidden = true;
+    for (const id of ["btn-riprova", "e-esito", "e-ripiego", "e-nota"]) $(id).hidden = true;
     $("e-nome").textContent = "";
     $("e-avanzamento").hidden = false;
     $("e-avanzamento").value = 0;
@@ -854,21 +982,7 @@ const esportazione = {
       });
       if (turno !== this.turno) return;
       this.pacchetto = p;
-      this.file = new File([p.blob], p.nome, { type: "application/zip" });
-      $("e-testo").textContent = `Pacchetto pronto (${dimensioneLeggibile(p.blob.size)}).`;
-      $("e-nome").textContent = p.nome;
-      if (p.ripieghi.length) {
-        $("e-ripiego").textContent = `Planimetria con i coni resa come immagine, perché il PDF non è modificabile: ${p.ripieghi.join(", ")}. L’originale è incluso intatto.`;
-        $("e-ripiego").hidden = false;
-      }
-      const condivisibile = this.condivisibile();
-      $("btn-condividi").hidden = !condivisibile;
-      $("btn-scarica").hidden = false;
-      $("btn-scarica").className = condivisibile ? "secondario" : "primario";
-      if (!condivisibile) {
-        $("e-nota").textContent = "Questo browser non condivide direttamente i file ZIP: scaricare il pacchetto, poi inviarlo dall’app dei file.";
-        $("e-nota").hidden = false;
-      }
+      this.disegna();
     } catch (e) {
       if (turno !== this.turno) return;
       $("e-avanzamento").hidden = true;
@@ -878,38 +992,109 @@ const esportazione = {
     }
   },
 
-  condivisibile() {
-    try {
-      return Boolean(navigator.share && navigator.canShare?.({ files: [this.file] }));
-    } catch {
-      return false;
+  disegna() {
+    const { parti, ripieghi, senzaConi } = this.pacchetto;
+    const totale = dimensioneLeggibile(parti.reduce((s, p) => s + p.blob.size, 0));
+    for (const p of parti) {
+      p.file = new File([p.blob], p.nome, { type: "application/zip" });
+      p.inviata = false;
     }
+    if (parti.length === 1) {
+      $("e-testo").textContent = `Pacchetto pronto (${totale}).`;
+      $("e-nome").textContent = parti[0].nome;
+      $("e-barra").append(...this.azioni(parti[0]));
+    } else {
+      $("e-testo").textContent = `Pacchetto pronto in ${parti.length} parti (${totale}). Inviarle tutte: servono insieme.`;
+      $("e-parti").replaceChildren(...parti.map((p, i) => {
+        const li = el("li");
+        const riga = el("div", "riga-pulsanti");
+        riga.append(...this.azioni(p));
+        p.segno = el("span", "inviata", "Inviata");
+        p.segno.dataset.testid = "parte-inviata";
+        p.segno.hidden = true;
+        li.append(el("strong", "", `Parte ${i + 1} di ${parti.length} (${dimensioneLeggibile(p.blob.size)})`),
+          el("span", "nome-file", p.nome), p.segno, riga);
+        return li;
+      }));
+    }
+    const avvertenze = [];
+    if (senzaConi.length) {
+      avvertenze.push(`ATTENZIONE: non è stato possibile disegnare i coni su: ${senzaConi.join(", ")}. Il pacchetto contiene comunque foto, dati e PDF originale; manca solo la planimetria con i coni.`);
+    }
+    if (ripieghi.length) {
+      avvertenze.push(`Planimetria con i coni resa come immagine, perché il PDF non è modificabile: ${ripieghi.join(", ")}. L’originale è incluso intatto.`);
+    }
+    $("e-ripiego").textContent = avvertenze.join(" ");
+    $("e-ripiego").hidden = !avvertenze.length;
+    if (!condivisibile(parti[0].file)) {
+      $("e-nota").textContent = "Questo browser non condivide direttamente i file ZIP: scaricare il pacchetto, poi inviarlo dall’app dei file.";
+      $("e-nota").hidden = false;
+    }
+  },
+
+  /** Pulsanti di una parte: «Condividi» è il principale ovunque sia possibile. */
+  azioni(parte) {
+    const puo = condivisibile(parte.file);
+    const scarica = pulsante("Scarica", `${puo ? "secondario" : "primario"} azione-parte`, async () => {
+      try {
+        if (await scaricaFile(parte.nome, parte.blob, (url) => this.url.push(url))) this.segnaInviata(parte);
+      } catch (e) {
+        avviso(`Scaricamento non riuscito. ${e?.message || ""}`, 7000);
+      }
+    });
+    scarica.dataset.testid = "scarica";
+    if (!puo) return [scarica];
+    const condividi = pulsante("Condividi", "primario azione-parte", async () => {
+      condividi.disabled = true;
+      condividi.textContent = "Preparazione…";
+      const riuscita = await condividiFile(parte.file);
+      condividi.disabled = false;
+      condividi.textContent = "Condividi";
+      if (riuscita) this.segnaInviata(parte);
+    });
+    condividi.dataset.testid = "condividi";
+    return [scarica, condividi];
+  },
+
+  segnaInviata(parte) {
+    if (!this.pacchetto?.parti.includes(parte)) return; // schermata lasciata nel frattempo
+    parte.inviata = true;
+    if (parte.segno) parte.segno.hidden = false;
+    $("e-esito").hidden = !this.tutteInviate();
+  },
+
+  tutteInviate() {
+    return Boolean(this.pacchetto?.parti.every((p) => p.inviata));
   },
 };
 
-$("btn-condividi").addEventListener("click", async () => {
+function condivisibile(file) {
   try {
-    await navigator.share({ files: [esportazione.file], title: esportazione.pacchetto.nome });
-    $("e-esito").hidden = false;
-  } catch (e) {
-    if (e?.name !== "AbortError") avviso("Condivisione non riuscita: usare «Scarica».");
+    return Boolean(navigator.share && navigator.canShare?.({ files: [file] }));
+  } catch {
+    return false;
   }
-});
+}
 
-$("btn-scarica").addEventListener("click", async () => {
-  const { nome, blob } = esportazione.pacchetto;
+/** Solo il file, senza titolo né testo: su iOS verrebbero salvati come file in più. true se condiviso. */
+async function condividiFile(file) {
   try {
-    if (await scaricaFile(nome, blob, (url) => { esportazione.url = url; })) $("e-esito").hidden = false;
+    await navigator.share({ files: [file] });
+    return true;
   } catch (e) {
-    avviso(`Scaricamento non riuscito. ${e?.message || ""}`, 7000);
+    console.warn("Condivisione", e);
+    avviso(e?.name === "AbortError" ? "Condivisione non completata." : "Condivisione non riuscita: riprovare oppure usare «Scarica».");
+    return false;
   }
-});
+}
+
 $("btn-riprova").addEventListener("click", () => esportazione.mostra());
 $("btn-esito-no").addEventListener("click", () => {
   $("e-esito").hidden = true;
   avviso("Il rilievo resta «Da esportare».");
 });
 $("btn-esito-si").addEventListener("click", async () => {
+  if (!esportazione.tutteInviate()) return avviso("Prima vanno inviate o scaricate tutte le parti.");
   const id = aperto.rilievo.id;
   try {
     if (await db.segnaEsportato(id, esportazione.pacchetto.revisione)) {
@@ -969,18 +1154,18 @@ function statoOffline(testo, pronto = false) {
   $("offline-segno").classList.toggle("pronto", pronto);
 }
 
-function chiediStato(sw) {
+function chiediAlServizio(sw, tipo) {
   return new Promise((ok, ko) => {
     const canale = new MessageChannel();
     canale.port1.onmessage = (e) => ok(e.data);
     setTimeout(() => ko(new Error("Nessuna risposta")), 60000);
-    sw.postMessage({ tipo: "stato" }, [canale.port2]);
+    sw.postMessage({ tipo }, [canale.port2]);
   });
 }
 
 async function verificaOffline(reg) {
   try {
-    const { completo } = await chiediStato(reg.active);
+    const { completo } = await chiediAlServizio(reg.active, "stato");
     if (completo && navigator.serviceWorker.controller) statoOffline("Pronta per l’uso offline", true);
     else statoOffline("Non ancora pronta per l’uso offline: riaprire l’app con la rete attiva.");
   } catch {
@@ -1011,9 +1196,17 @@ async function avviaServiceWorker() {
     segui(reg.installing);
     reg.addEventListener("updatefound", () => segui(reg.installing));
     segnalaNuova();
-    $("btn-aggiorna").addEventListener("click", () => {
+    $("btn-aggiorna").addEventListener("click", async () => {
+      if (!reg.waiting) return location.reload();
       aggiornamentoChiesto = true;
-      reg.waiting?.postMessage({ tipo: "attiva" });
+      const { altre } = await chiediAlServizio(reg.waiting, "attiva").catch(() => ({ altre: 0 }));
+      if (!altre) return; // l'attivazione fa ricaricare la pagina
+      aggiornamentoChiesto = false;
+      dialogo({
+        titolo: "App aperta in un’altra scheda",
+        testo: "Per aggiornare senza mescolare due versioni, chiudere le altre schede o finestre dell’app e premere di nuovo «Nuova versione: aggiorna».",
+        pulsanti: [{ testo: "Ho capito", valore: true, classe: "primario" }],
+      });
     });
     // Un'app installata può restare aperta per giorni: si ricontrolla quando torna in primo piano.
     document.addEventListener("visibilitychange", () => {
@@ -1034,6 +1227,8 @@ async function avviaServiceWorker() {
 }
 
 // ---------- avvio ----------
+
+$("riga-ios").hidden = !ios || installata || inAnteprima;
 
 // Al riavvio si riparte dalla planimetria: scheda, elenco foto ed esportazione si riaprono da lì.
 const rottaIniziale = location.hash.match(/^(#r\/[^/]+)\//);

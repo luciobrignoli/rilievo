@@ -28,6 +28,7 @@
       <span>È disponibile una nuova versione.</span>
       <button type="button" id="btn-aggiorna" class="secondario">Nuova versione: aggiorna</button>
     </div>
+    <p id="riga-ios" class="fascia" data-testid="avviso-ios" hidden>In Safari il telefono può eliminare i dati di un sito non usato per qualche giorno, foto comprese. Installare l’app PRIMA di iniziare un rilievo: Condividi › Aggiungi a Home.</p>
     <div id="righe-sospesi"></div>
     <p id="riga-anteprima" class="fascia" hidden>Anteprima: qui l’app non funziona offline.</p>
     <ul id="elenco" class="elenco" data-testid="elenco-rilievi"></ul>
@@ -55,16 +56,18 @@
 <!-- Nuovo rilievo -->
 <main id="vista-nuovo" class="vista" hidden>
   <header class="testata">
-    <button type="button" class="secondario" data-indietro>‹ Rilievi</button>
-    <h1>Nuovo rilievo</h1>
+    <button type="button" id="n-indietro" class="secondario" data-indietro>‹ Rilievi</button>
+    <h1 id="n-titolo">Nuovo rilievo</h1>
   </header>
   <form id="modulo-nuovo" class="corpo" novalidate autocomplete="off">
+    <p id="n-nota" class="nota">Preparare il rilievo prima della visita, con la rete: il PDF resta nell’app. Il tecnico si può indicare anche dopo.</p>
     <label class="campo"><span>Commessa</span><input id="n-commessa" data-testid="campo-commessa" maxlength="200" enterkeyhint="next"></label>
     <label class="campo"><span>Edificio (obbligatorio)</span><input id="n-edificio" data-testid="campo-edificio" maxlength="200" enterkeyhint="next" required></label>
     <label class="campo"><span>Data</span><input id="n-data" type="date" data-testid="campo-data" required></label>
     <label class="campo"><span>Tecnico</span><input id="n-tecnico" data-testid="campo-tecnico" maxlength="200" enterkeyhint="done"></label>
     <div class="campo">
-      <span>Planimetrie in PDF (almeno una)</span>
+      <span id="n-etichetta-pdf">Planimetrie in PDF (almeno una)</span>
+      <ul id="n-presenti"></ul>
       <label class="scegli-file"><input id="n-pdf" type="file" accept="application/pdf,.pdf" multiple data-testid="input-pdf"><span>Scegli i PDF</span></label>
       <p id="n-lettura" role="status" hidden>Lettura dei PDF in corso…</p>
       <div id="n-tavole"></div>
@@ -81,6 +84,7 @@
   <header class="testata">
     <button type="button" id="btn-elenco" class="secondario">‹ Rilievi</button>
     <div class="titolo-rilievo"><h1 id="p-edificio"></h1><p id="p-commessa"></p></div>
+    <button type="button" id="btn-dati" class="secondario" data-testid="modifica-dati">Dati</button>
   </header>
   <div class="riga-tavola">
     <select id="p-tavola" aria-label="Tavola" data-testid="selettore-tavola"></select>
@@ -132,6 +136,7 @@
   <header class="testata"><h1 id="s-titolo"></h1><p id="s-salvata" role="status">Foto salvata</p></header>
   <div class="corpo">
     <div class="miniatura-scheda"><img id="s-miniatura" alt="" hidden><p id="s-senza">Preparazione dell’anteprima…</p></div>
+    <p>Scattata il: <span id="s-data" data-testid="data-scatto"></span></p>
     <label class="campo"><span>Locale</span><input id="s-locale" data-testid="campo-locale" maxlength="200" autocomplete="off" enterkeyhint="done"></label>
     <div id="s-suggerimenti" class="suggerimenti" aria-label="Locali già usati"></div>
     <label class="campo"><span>Categoria</span>
@@ -142,7 +147,7 @@
     <div class="azioni-scheda">
       <button type="button" id="btn-rifai" class="secondario" data-testid="rifai-foto">Rifai foto</button>
       <button type="button" id="btn-sposta" class="secondario" data-testid="sposta-foto">Sposta o ruota</button>
-      <button type="button" id="btn-elimina-foto" class="secondario largo" data-testid="elimina-foto">Elimina foto</button>
+      <button type="button" id="btn-elimina-foto" class="distruttivo largo" data-testid="elimina-foto">Elimina foto</button>
     </div>
   </div>
   <footer class="barra">
@@ -161,6 +166,7 @@
     <p id="e-testo" role="status"></p>
     <progress id="e-avanzamento" max="1" value="0" aria-label="Avanzamento"></progress>
     <p id="e-nome" class="nome-file"></p>
+    <ul id="e-parti" class="parti" data-testid="parti"></ul>
     <p id="e-ripiego" class="fascia" hidden></p>
     <p id="e-nota" hidden></p>
     <section id="e-esito" class="esito" hidden>
@@ -172,10 +178,8 @@
       </div>
     </section>
   </div>
-  <footer class="barra">
+  <footer id="e-barra" class="barra">
     <button type="button" id="btn-riprova" class="primario largo" hidden>Riprova</button>
-    <button type="button" id="btn-scarica" class="secondario" data-testid="scarica" hidden>Scarica</button>
-    <button type="button" id="btn-condividi" class="primario" data-testid="condividi" hidden>Condividi</button>
   </footer>
 </main>
 

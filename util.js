@@ -93,3 +93,79 @@ export async function creaMiniatura(blob, lato = 640) {
 
 export const erroreDiSpazio = (e) =>
   e?.name === "QuotaExceededError" || /quota|disk is full|not enough space/i.test(e?.message || "");
+
+/** Legge i byte di un Blob; se il telefono lo ha reso illeggibile dopo una sospensione, lo rilegge dall'archivio. */
+export async function leggiByte(blob, rileggi) {
+  try {
+    return await blob.arrayBuffer();
+  } catch (e) {
+    const nuovo = rileggi && await rileggi();
+    if (!nuovo) throw e;
+    return nuovo.arrayBuffer();
+  }
+}
+
+// ---------- data di scatto (EXIF) ----------
+
+/** Posizione dell'intestazione TIFF dei dati EXIF, o -1. */
+function trovaTiff(v) {
+  const eExif = (p) => p + 14 <= v.byteLength && v.getUint32(p) === 0x45786966 && v.getUint16(p + 4) === 0
+    && [0x49492a00, 0x4d4d002a].includes(v.getUint32(p + 6));
+  if (v.byteLength > 4 && v.getUint16(0) === 0xffd8) {
+    for (let p = 2; p + 4 <= v.byteLength && v.getUint8(p) === 0xff;) {
+      const segno = v.getUint8(p + 1);
+      if (segno === 0xda) break; // da qui cominciano i dati dell'immagine
+      if (segno === 0xe1 && eExif(p + 4)) return p + 10;
+      p += 2 + v.getUint16(p + 2);
+    }
+    return -1;
+  }
+  for (let p = 0; p + 14 <= v.byteLength; p++) { // HEIC: il blocco EXIF può stare in più posizioni
+    if (v.getUint8(p) === 0x45 && eExif(p)) return p + 6;
+  }
+  return -1;
+}
+
+/**
+ * DateTimeOriginal in ISO 8601, con OffsetTimeOriginal se c'è (altrimenti senza scarto orario).
+ * null se la foto non la riporta: la data non si presume mai.
+ */
+export async function dataScattoExif(blob) {
+  try {
+    const v = new DataView(await blob.slice(0, 4 * 1024 * 1024).arrayBuffer());
+    const base = trovaTiff(v);
+    if (base < 0) return null;
+    const le = v.getUint16(base) === 0x4949;
+    const cerca = (ifd, etichetta) => {
+      const n = v.getUint16(base + ifd, le);
+      for (let i = 0; i < n; i++) {
+        const p = base + ifd + 2 + i * 12;
+        if (v.getUint16(p, le) === etichetta) return p;
+      }
+      return -1;
+    };
+    const p = cerca(v.getUint32(base + 4, le), 0x8769);
+    if (p < 0) return null;
+    const exif = v.getUint32(p + 8, le);
+    const testo = (etichetta) => {
+      const q = cerca(exif, etichetta);
+      if (q < 0) return "";
+      const n = v.getUint32(q + 4, le);
+      const da = n > 4 ? base + v.getUint32(q + 8, le) : q + 8;
+      let t = "";
+      for (let i = 0; i < Math.min(n, 40); i++) t += String.fromCharCode(v.getUint8(da + i));
+      return t.replace(/\0.*$/s, "").trim();
+    };
+    const m = testo(0x9003).match(/^(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)/);
+    if (!m) return null;
+    const iso = `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}`;
+    if (m[1] < "1900" || Number.isNaN(Date.parse(iso)) || dataLocale(new Date(iso)) !== iso.slice(0, 10)) return null;
+    const scarto = testo(0x9011);
+    return iso + (/^[+-]\d\d:\d\d$/.test(scarto) ? scarto : "");
+  } catch {
+    return null; // EXIF troncato o malformato
+  }
+}
+
+/** «2026-12-23T10:15:00+01:00» -> «23/12/2026, 10:15» */
+export const momentoLeggibile = (iso) => (iso ? `${dataLeggibile(iso.slice(0, 10))}, ${iso.slice(11, 16)}` : "data non disponibile");
